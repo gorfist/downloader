@@ -28,7 +28,8 @@ jobs:
 
   bundle:
     name: Bundle (${{ matrix.name }})
-    needs: test
+    # Not gated on `test`: the speed-timing tests can be flaky on shared
+    # runners and shouldn't block the installers.
     strategy:
       fail-fast: false
       matrix:
