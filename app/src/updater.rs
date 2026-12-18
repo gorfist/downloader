@@ -1,6 +1,6 @@
 //! Automatic updates (tauri-plugin-updater). Releases and `latest.json` live
-//! in the public gorfist/downloader-releases repo (see release.yml); updates
-//! are signed with the updater key whose public half is in tauri.conf.json.
+//! in this repo's GitHub releases (see release.yml); updates are signed with
+//! the updater key whose public half is in tauri.conf.json.
 //!
 //! The UI calls the commands in commands.rs; plugins are called from Rust
 //! only (capabilities/default.json grants the webview no plugin permissions).

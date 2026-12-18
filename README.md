@@ -107,11 +107,10 @@ or run `cargo tauri build` on a Windows machine.
 ## Releases and updates
 
 Pushing a version tag builds the installers and the signed update files on
-GitHub and attaches them to a draft release in the public
-[gorfist/downloader-releases](https://github.com/gorfist/downloader-releases)
-repository ([.github/workflows/release.yml](.github/workflows/release.yml)).
-The source stays private; the app checks that public repo's `latest.json`
-for updates (on launch, unless turned off, and from Settings → Advanced).
+GitHub and attaches them to a draft release of this repository
+([.github/workflows/release.yml](.github/workflows/release.yml)). The app
+checks the latest published release's `latest.json` for updates (on launch,
+unless turned off, and from Settings → Advanced).
 
 1. Bump `version` in `app/tauri.conf.json` and `Cargo.toml`. The workflow
    stops if the tag doesn't match both.
@@ -121,16 +120,16 @@ for updates (on launch, unless turned off, and from Settings → Advanced).
    git tag v0.2.0 && git push origin v0.2.0
    ```
 
-3. When the run finishes (about 20–30 minutes), open the **Releases** page of
-   downloader-releases, check the draft, and click **Publish release**.
+3. When the run finishes (about 20–30 minutes), open the repository's
+   **Releases** page, check the draft, and click **Publish release**.
    Installed apps see the update only once it is published. Tags with a
    suffix (`v0.2.0-rc.1`) become pre-releases, which apps never install.
 
 The draft gets a universal macOS `.dmg` (Apple Silicon + Intel), a Windows
 `-setup.exe` and `.msi`, the update archives with their `.sig` signatures, and
 `latest.json`. Everyday pushes only run the tests
-([.github/workflows/build.yml](.github/workflows/build.yml)), because macOS
-build minutes cost 10× on private repositories.
+([.github/workflows/build.yml](.github/workflows/build.yml)); the installers
+take a while to build.
 
 ### One-time setup
 
@@ -155,21 +154,6 @@ both: if they're lost, installed copies can't be updated anymore.
 
    ```bash
    gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R gorfist/downloader
-   ```
-
-3. Create the public releases repository (it needs one commit before
-   releases can be attached to it):
-
-   ```bash
-   gh repo create gorfist/downloader-releases --public --add-readme
-   ```
-
-4. Create a fine-grained personal access token with access to only
-   downloader-releases and **Contents: Read and write**, and store it as
-   `RELEASES_TOKEN`:
-
-   ```bash
-   gh secret set RELEASES_TOKEN -R gorfist/downloader
    ```
 
 Local `cargo tauri build` doesn't make update files, so it needs no key. In

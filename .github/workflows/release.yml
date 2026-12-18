@@ -1,20 +1,18 @@
 name: release
 
 # Push a version tag to build the installers and the signed update files, and
-# attach them to a draft release in the public gorfist/downloader-releases
-# repo, which is where the app looks for updates:
+# attach them to a draft release of this repository, where the app looks for
+# updates (its latest.json):
 #   git tag v0.2.0 && git push origin v0.2.0
 # The tag must match "version" in app/tauri.conf.json and Cargo.toml.
-# Then review the draft there and click "Publish release". Installed apps see
-# the update only once it is published; drafts and pre-releases (tags with a
-# suffix, e.g. v0.2.0-rc.1) stay invisible to them.
+# Then review the draft on the Releases page and click "Publish release".
+# Installed apps see the update only once it is published; drafts and
+# pre-releases (tags with a suffix, e.g. v0.2.0-rc.1) stay invisible to them.
 #
 # Repository secrets (Settings > Secrets and variables > Actions):
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #     the updater key from `cargo tauri signer generate`; its public half is
 #     plugins.updater.pubkey in app/tauri.conf.json
-#   RELEASES_TOKEN
-#     fine-grained token with Contents: read and write on downloader-releases
 
 on:
   push:
@@ -23,12 +21,9 @@ on:
 permissions:
   contents: read
 
-env:
-  RELEASES_REPO: gorfist/downloader-releases
-
 jobs:
   check:
-    name: Check tag and secrets
+    name: Check tag and signing key
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,15 +38,14 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in app/tauri.conf.json ($app) and Cargo.toml ($crate)."
             exit 1
           fi
-      - name: Secrets are set
+      - name: Signing key is set
         env:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
         run: |
-          ok=true
-          [ "$HAS_KEY" = true ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY is missing."; ok=false; }
-          [ "$HAS_TOKEN" = true ] || { echo "::error::Secret RELEASES_TOKEN is missing."; ok=false; }
-          $ok
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY is missing."
+            exit 1
+          fi
 
   build:
     name: Build (${{ matrix.name }})
@@ -106,6 +100,8 @@ jobs:
     name: Draft release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -148,7 +144,7 @@ jobs:
           set -euo pipefail
           cd dist
           tag="$GITHUB_REF_NAME"
-          base="https://github.com/$RELEASES_REPO/releases/download/$tag"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
           entry() {
             jq -n --arg url "$base/$1" --rawfile sig "$1.sig" '{url: $url, signature: ($sig | gsub("\\s"; ""))}'
           }
@@ -167,8 +163,6 @@ jobs:
           cat latest.json
       - uses: softprops/action-gh-release@v2
         with:
-          repository: ${{ env.RELEASES_REPO }}
-          token: ${{ secrets.RELEASES_TOKEN }}
           tag_name: ${{ github.ref_name }}
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
