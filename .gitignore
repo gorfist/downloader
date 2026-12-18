@@ -1,0 +1,5 @@
+/target/
+/ui/dist/
+*.part
+.DS_Store
+/app/gen/schemas/

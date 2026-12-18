@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/shared",
+    "crates/engine",
+    "crates/dl-cli",
+    "tools/test-server",
+    "app",
+    "ui",
+]
+# `cargo build` / `cargo test` at the root skip the heavy desktop shell and the
+# wasm-only UI; build those with `cargo tauri dev|build` (see README).
+default-members = [
+    "crates/shared",
+    "crates/engine",
+    "crates/dl-cli",
+    "tools/test-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+shared = { path = "crates/shared" }
+engine = { path = "crates/engine" }
+test-server = { path = "tools/test-server" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+reqwest = { version = "0.13", features = ["stream", "socks"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+bytes = "1"
+url = "2"
+percent-encoding = "2"
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+fastrand = "2"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+futures-util = "0.3"
+base64 = "0.22"
+axum = "0.8"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies are optimized even in debug builds: hashing and TLS are far
+# too slow at opt-level 0 for the throughput tests. They also carry no debug
+# info, which keeps target/ small (disk space is tight on the dev machine).
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# The test server generates file content on the fly; keep it fast in debug.
+[profile.dev.package.test-server]
+opt-level = 2

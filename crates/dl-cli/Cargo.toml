@@ -1,0 +1,20 @@
+[package]
+name = "dl-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Developer CLI over the download engine (testing and benchmarks)."
+
+[dependencies]
+engine = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+test-server = { workspace = true }
+tempfile = "3"
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+fastrand = { workspace = true }
