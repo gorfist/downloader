@@ -1,0 +1,77 @@
+name: release
+
+# Push a version tag to build the installers and attach them to a draft
+# GitHub release:
+#   git tag v0.1.0 && git push origin v0.1.0
+# Then review the draft on the Releases page and click "Publish release".
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS universal
+            os: macos-latest
+            args: --target universal-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
+            files: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          - name: Windows x64
+            os: windows-latest
+            args: ""
+            targets: wasm32-unknown-unknown
+            files: |
+              target/release/bundle/nsis/*-setup.exe
+              target/release/bundle/msi/*.msi
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,tauri-cli@2
+      - name: Build installers
+        run: cargo tauri build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ runner.os }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: Downloader ${{ github.ref_name }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          body: |
+            ## Install
+
+            These builds are not signed by Apple or Microsoft, so your computer warns the first time.
+
+            **macOS** (Apple Silicon and Intel): open the `.dmg` and drag Downloader to Applications. The first launch is blocked: open **System Settings → Privacy & Security** and click **Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Downloader.app`.
+
+            **Windows 10/11**: run the `-setup.exe` (installs for your user, no admin needed). When SmartScreen appears, click **More info → Run anyway**. The `.msi` is an alternative installer.
+
+            For video sites, install yt-dlp and ffmpeg (macOS: `brew install yt-dlp ffmpeg deno`), or use Settings → Media → Download yt-dlp.

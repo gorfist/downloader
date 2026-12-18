@@ -101,10 +101,28 @@ Build a universal macOS app (Apple Silicon + Intel):
 rustup target add x86_64-apple-darwin && cargo tauri build --target universal-apple-darwin
 ```
 
-Windows installers can't be built reliably on a Mac. Push to GitHub and let
-[.github/workflows/build.yml](.github/workflows/build.yml) build both the
-`.dmg` and the Windows `-setup.exe`/`.msi`, or run `cargo tauri build` on a
-Windows machine.
+Windows installers can't be built reliably on a Mac: use a release (below)
+or run `cargo tauri build` on a Windows machine.
+
+## Releases
+
+Pushing a version tag builds the installers on GitHub and attaches them to a
+draft release ([.github/workflows/release.yml](.github/workflows/release.yml)):
+
+1. Bump `version` in `app/tauri.conf.json` (and `Cargo.toml`) if needed.
+2. Tag and push:
+
+   ```bash
+   git tag v0.1.0 && git push origin v0.1.0
+   ```
+
+3. When the run finishes (about 20–30 minutes), open the repository's
+   **Releases** page, check the draft, and click **Publish release**.
+
+The draft gets a universal macOS `.dmg` (Apple Silicon + Intel), a Windows
+`-setup.exe` and a Windows `.msi`. Everyday pushes only run the tests
+([.github/workflows/build.yml](.github/workflows/build.yml)), because macOS
+build minutes cost 10× on private repositories.
 
 ## Command-line tool
 
