@@ -44,6 +44,9 @@
     find_by_url: () => null,
     probe: (a) => ({ final_url: a.spec.url, file_name: a.spec.url.split("/").pop() || "download", total: 734 * MB, resumable: true, content_type: "application/zip", etag: null, last_modified: null, category: "Archives", dest_dir: "/Users/demo/Downloads/Archives", looks_like_page: false }),
     media_tools: () => ({ ytdlp: "/opt/homebrew/bin/yt-dlp", ytdlp_version: "2026.11.23", ffmpeg: "/opt/homebrew/bin/ffmpeg", ffmpeg_version: "9.0.2", js_runtime: "/opt/homebrew/bin/deno" }),
+    pending_update: () => null,
+    check_update: () => ({ version: "0.2.0", current_version: "0.1.0", notes: "Automatic updates.\nFaster resume." }),
+    install_update: () => false,
     media_extract: (a) => ({ page_url: a.url, title: "A sample video", thumbnail: null, duration_secs: 754, uploader: "Some channel", formats: [], playlist: null }),
   };
   window.__TAURI__ = {

@@ -1,20 +1,63 @@
 name: release
 
-# Push a version tag to build the installers and attach them to a draft
-# GitHub release:
-#   git tag v0.1.0 && git push origin v0.1.0
-# Then review the draft on the Releases page and click "Publish release".
+# Push a version tag to build the installers and the signed update files, and
+# attach them to a draft release in the public gorfist/downloader-releases
+# repo, which is where the app looks for updates:
+#   git tag v0.2.0 && git push origin v0.2.0
+# The tag must match "version" in app/tauri.conf.json and Cargo.toml.
+# Then review the draft there and click "Publish release". Installed apps see
+# the update only once it is published; drafts and pre-releases (tags with a
+# suffix, e.g. v0.2.0-rc.1) stay invisible to them.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#     the updater key from `cargo tauri signer generate`; its public half is
+#     plugins.updater.pubkey in app/tauri.conf.json
+#   RELEASES_TOKEN
+#     fine-grained token with Contents: read and write on downloader-releases
 
 on:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASES_REPO: gorfist/downloader-releases
 
 jobs:
+  check:
+    name: Check tag and secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Cheap checks first, so a mistake doesn't cost a macOS build.
+      - name: Tag matches the app version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          app=$(jq -r .version app/tauri.conf.json)
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "tag $tag, tauri.conf.json $app, Cargo.toml $crate"
+          if [ "$tag" != "$app" ] || [ "$tag" != "$crate" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in app/tauri.conf.json ($app) and Cargo.toml ($crate)."
+            exit 1
+          fi
+      - name: Secrets are set
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+          HAS_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
+        run: |
+          ok=true
+          [ "$HAS_KEY" = true ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY is missing."; ok=false; }
+          [ "$HAS_PASSWORD" = true ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD is missing."; ok=false; }
+          [ "$HAS_TOKEN" = true ] || { echo "::error::Secret RELEASES_TOKEN is missing."; ok=false; }
+          $ok
+
   build:
     name: Build (${{ matrix.name }})
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -23,14 +66,19 @@ jobs:
             os: macos-latest
             args: --target universal-apple-darwin
             targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
-            files: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            files: |
+              target/universal-apple-darwin/release/bundle/dmg/*.dmg
+              target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+              target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           - name: Windows x64
             os: windows-latest
             args: ""
             targets: wasm32-unknown-unknown
             files: |
               target/release/bundle/nsis/*-setup.exe
+              target/release/bundle/nsis/*-setup.exe.sig
               target/release/bundle/msi/*.msi
+              target/release/bundle/msi/*.msi.sig
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,8 +89,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: trunk,tauri-cli@2
-      - name: Build installers
-        run: cargo tauri build ${{ matrix.args }}
+      # createUpdaterArtifacts is set here rather than in tauri.conf.json so
+      # local builds work without the private key. bash on both runners keeps
+      # the JSON quoting the same.
+      - name: Build installers and update files
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
       - uses: actions/upload-artifact@v4
         with:
           name: installers-${{ runner.os }}
@@ -54,14 +109,68 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: app/tauri.conf.json
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: artifacts
           merge-multiple: true
-      - run: ls -la dist
+      # Artifacts keep their folders (dmg/, macos/, nsis/, msi/); release
+      # assets are flat.
+      - name: Collect files
+        run: |
+          set -euo pipefail
+          mkdir dist
+          find artifacts -type f -exec mv -n {} dist/ \;
+          # The macOS update archive has no version in its name: add it.
+          version="${GITHUB_REF_NAME#v}"
+          mv dist/Downloader.app.tar.gz "dist/Downloader_${version}_universal.app.tar.gz"
+          mv dist/Downloader.app.tar.gz.sig "dist/Downloader_${version}_universal.app.tar.gz.sig"
+          ls -la dist
+      # The build only warns when the private key doesn't match the public key
+      # in tauri.conf.json; installed apps would then reject every update.
+      - name: Check signatures against the app's public key
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends minisign > /dev/null
+          jq -r .plugins.updater.pubkey app/tauri.conf.json | base64 -d > "$RUNNER_TEMP/updater.pub"
+          for sig in dist/*.sig; do
+            base64 -d "$sig" > "$RUNNER_TEMP/file.minisig"
+            minisign -V -q -p "$RUNNER_TEMP/updater.pub" -x "$RUNNER_TEMP/file.minisig" -m "${sig%.sig}"
+            echo "signature ok: ${sig%.sig}"
+          done
+      - name: Write latest.json
+        run: |
+          set -euo pipefail
+          cd dist
+          tag="$GITHUB_REF_NAME"
+          base="https://github.com/$RELEASES_REPO/releases/download/$tag"
+          entry() {
+            jq -n --arg url "$base/$1" --rawfile sig "$1.sig" '{url: $url, signature: ($sig | gsub("\\s"; ""))}'
+          }
+          mac=$(entry "$(ls *.app.tar.gz)")
+          nsis=$(entry "$(ls *-setup.exe)")
+          msi=$(entry "$(ls *.msi)")
+          # The universal app serves both Mac architectures. Windows picks the
+          # entry for the installer it was installed with, else plain
+          # windows-x86_64 (NSIS).
+          jq -n --arg version "${tag#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson mac "$mac" --argjson nsis "$nsis" --argjson msi "$msi" \
+            '{version: $version, notes: "", pub_date: $date, platforms: {
+              "darwin-aarch64": $mac, "darwin-x86_64": $mac,
+              "windows-x86_64": $nsis, "windows-x86_64-nsis": $nsis, "windows-x86_64-msi": $msi
+            }}' > latest.json
+          cat latest.json
       - uses: softprops/action-gh-release@v2
         with:
+          repository: ${{ env.RELEASES_REPO }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: ${{ github.ref_name }}
           draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           name: Downloader ${{ github.ref_name }}
           files: dist/*
           fail_on_unmatched_files: true
@@ -75,3 +184,7 @@ jobs:
             **Windows 10/11**: run the `-setup.exe` (installs for your user, no admin needed). When SmartScreen appears, click **More info → Run anyway**. The `.msi` is an alternative installer.
 
             For video sites, install yt-dlp and ffmpeg (macOS: `brew install yt-dlp ffmpeg deno`), or use Settings → Media → Download yt-dlp.
+
+            ## Update
+
+            Downloader checks for updates when it starts, or use **Settings → Advanced → Check for updates**. Version 0.1.0 can't update itself: install a newer release by hand once. The `.app.tar.gz`, `.sig` and `latest.json` files are for the updater.

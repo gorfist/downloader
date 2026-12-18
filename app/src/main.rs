@@ -6,6 +6,7 @@ mod commands;
 mod keychain;
 mod system;
 mod tray;
+mod updater;
 
 use engine::{Engine, EngineConfig};
 use std::{
@@ -53,6 +54,8 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::Pending::default())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--background"]),
@@ -77,6 +80,7 @@ fn main() {
             tray::create(app.handle())?;
             system::start_sleep_guard(app.handle().clone());
             clipboard::start(app.handle().clone());
+            updater::check_on_launch(app.handle().clone());
 
             // Launched at login: stay in the tray.
             if std::env::args().any(|a| a == "--background") {
@@ -201,6 +205,9 @@ fn main() {
             commands::media_extract,
             commands::media_tools,
             commands::media_install_ytdlp,
+            commands::check_update,
+            commands::pending_update,
+            commands::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the app");
