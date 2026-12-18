@@ -7,3 +7,6 @@ description = "Types shared by the engine, the Tauri shell and the Leptos UI (na
 
 [dependencies]
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

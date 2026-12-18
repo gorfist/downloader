@@ -5,7 +5,7 @@ use crate::{
     dialogs::{ContextMenu, DialogHost, ToastView},
     details::Details,
     list::DownloadList,
-    state::{Dialog, Filter, StatusFilter, Store},
+    state::{Dialog, Filter, StatusFilter, Store, UpdateInfo, UpdateState},
     util::{icon, urls_in},
 };
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -53,6 +53,16 @@ pub fn App() -> impl IntoView {
     api::listen::<(String, OnComplete)>("power-countdown", move |(name, action)| {
         st.dialog.set(Dialog::Countdown { name, action })
     });
+    api::listen::<UpdateInfo>("update-available", move |u| st.update_available(u));
+    api::listen::<(u64, Option<u64>)>("update-progress", move |(done, total)| {
+        st.update.update(|u| {
+            if let UpdateState::Downloading(_, d, t) = u {
+                *d = done;
+                *t = total;
+            }
+        })
+    });
+    api::listen::<()>("update-installing", move |_| st.update.set(UpdateState::Installing));
 
     // Keyboard shortcuts (UI-10).
     let _keys = window_event_listener(ev::keydown, move |e: web_sys::KeyboardEvent| {
@@ -197,6 +207,12 @@ fn Toolbar() -> impl IntoView {
             .with(|v| v.iter().any(|d| ids.contains(&d.id) && (d.state.is_active() || d.state == DownloadState::Queued)))
     };
     let limit = move || st.settings.with(|s| s.global_speed_limit);
+    let new_version = move || {
+        st.update.with(|u| match u {
+            UpdateState::Available(i) | UpdateState::Downloading(i, ..) => Some(i.version.clone()),
+            _ => None,
+        })
+    };
 
     view! {
         <header class="toolbar">
@@ -231,6 +247,12 @@ fn Toolbar() -> impl IntoView {
                 </button>
             </div>
             <div class="tb-spacer"></div>
+            {move || new_version().map(|v| view! {
+                <button class="limit-pill update" title="Install the new version"
+                    on:click=move |_| st.dialog.set(Dialog::Settings("advanced".into()))>
+                    {icon("down")} {format!("Update to {v}")}
+                </button>
+            })}
             <button class="limit-pill" class:on=move || limit().is_some()
                 title="Global speed limit"
                 on:click=move |_| st.dialog.set(Dialog::Settings("speed".into()))>

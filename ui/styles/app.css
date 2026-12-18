@@ -103,6 +103,8 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   padding: 4px 10px; background: transparent; cursor: pointer; color: var(--muted);
 }
 .limit-pill.on { color: var(--warn); border-color: var(--warn); }
+.limit-pill.update { color: var(--accent); border-color: var(--accent); }
+.update-notes { white-space: pre-wrap; max-height: 120px; overflow: auto; margin: 4px 0 0; }
 
 .search {
   display: flex; align-items: center; gap: 6px;
@@ -268,6 +270,8 @@ textarea.field { resize: vertical; }
 
 .form-grid { display: grid; grid-template-columns: 130px 1fr; gap: 8px 12px; align-items: center; margin: 10px 0; }
 .form-grid > label { color: var(--muted); }
+.form-grid > label.top { align-self: start; padding-top: 5px; }
+.stack.tight { margin: 0; }
 .inline { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .stack { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }

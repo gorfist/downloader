@@ -3,7 +3,7 @@
 use crate::{
     api::{call, call0},
     dialogs::Modal,
-    state::{Dialog, Store},
+    state::{Dialog, Store, UpdateState},
     util::{kb_string, parse_speed_kb},
 };
 use leptos::{prelude::*, task::spawn_local};
@@ -386,11 +386,45 @@ fn clipboard(d: Draft) -> impl IntoView {
     }
 }
 
+fn update_status(u: &UpdateState) -> String {
+    match u {
+        UpdateState::Idle => String::new(),
+        UpdateState::Checking => "Checking…".into(),
+        UpdateState::UpToDate => "You have the latest version.".into(),
+        UpdateState::Available(i) => format!("Version {} is available.", i.version),
+        UpdateState::Downloading(i, done, Some(total)) if *total > 0 => {
+            format!("Downloading {}… {}%", i.version, done * 100 / total)
+        }
+        UpdateState::Downloading(i, done, _) => format!("Downloading {}… {}", i.version, format_bytes(*done)),
+        UpdateState::Installing => "Installing. Downloader restarts in a moment.".into(),
+        UpdateState::Failed(e) => e.clone(),
+    }
+}
+
 fn advanced(st: Store, d: Draft) -> impl IntoView {
     let info = move || st.info.get();
+    let busy = move || st.update.with(|u| matches!(u, UpdateState::Checking | UpdateState::Downloading(..) | UpdateState::Installing));
+    let available = move || st.update.with(|u| matches!(u, UpdateState::Available(_)));
+    let failed = move || st.update.with(|u| matches!(u, UpdateState::Failed(_)));
+    let notes = move || st.update.with(|u| match u {
+        UpdateState::Available(i) | UpdateState::Downloading(i, ..) => i.notes.clone(),
+        _ => None,
+    });
     view! {
         <div class="form-grid">
             <label>"Version"</label><span>{move || info().map(|i| i.version).unwrap_or_default()}</span>
+            <label class="top">"Updates"</label>
+            <div class="stack tight">
+                <div class="inline">
+                    <button class="btn small" disabled=busy on:click=move |_| st.check_update()>"Check for updates"</button>
+                    <Show when=available>
+                        <button class="btn small primary" on:click=move |_| st.install_update()>"Install and restart"</button>
+                    </Show>
+                    <span class=move || if failed() { "form-error" } else { "muted" }>{move || st.update.with(update_status)}</span>
+                </div>
+                {move || notes().map(|n| view! { <p class="muted small update-notes">{n}</p> })}
+                {check(d, "Check for updates when the app starts", |s| s.check_updates_on_launch, |s, v| s.check_updates_on_launch = v)}
+            </div>
             <label>"Data folder"</label>
             <div class="inline">
                 <span class="mono truncate">{move || info().map(|i| i.data_dir).unwrap_or_default()}</span>

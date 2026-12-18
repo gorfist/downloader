@@ -450,6 +450,8 @@ pub struct Settings {
     pub origin_markers: bool,
     pub show_speed_in_menu_bar: bool,
     pub speed_presets: Vec<u64>,
+    /// Look for a new version on GitHub when the app starts.
+    pub check_updates_on_launch: bool,
 
     // Clipboard
     pub clipboard_monitor: bool,
@@ -561,6 +563,7 @@ impl Default for Settings {
             origin_markers: true,
             show_speed_in_menu_bar: false,
             speed_presets: vec![512 * 1024, 1024 * 1024, 5 * 1024 * 1024],
+            check_updates_on_launch: true,
             clipboard_monitor: true,
             media_sites: default_media_sites(),
             ytdlp_path: None,
@@ -755,6 +758,16 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(200 * 1024 * 1024), "200 MB");
+    }
+
+    #[test]
+    fn update_check_defaults_on_for_old_settings() {
+        // Settings saved before the field existed turn the launch check on.
+        let s: Settings = serde_json::from_str(r#"{"close_to_tray": false}"#).unwrap();
+        assert!(s.check_updates_on_launch);
+        assert!(!s.close_to_tray);
+        let s: Settings = serde_json::from_str(r#"{"check_updates_on_launch": false}"#).unwrap();
+        assert!(!s.check_updates_on_launch);
     }
 
     #[test]

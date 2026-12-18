@@ -87,6 +87,27 @@ pub struct AppInfo {
     pub platform: String,
 }
 
+/// A newer version announced by the update server.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub current_version: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    /// Bytes downloaded and the total, when known.
+    Downloading(UpdateInfo, u64, Option<u64>),
+    /// Downloads are paused and the app is about to restart.
+    Installing,
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Toast {
     pub text: String,
@@ -101,6 +122,7 @@ pub struct Store {
     pub queues: RwSignal<Vec<Queue>>,
     pub settings: RwSignal<Settings>,
     pub info: RwSignal<Option<AppInfo>>,
+    pub update: RwSignal<UpdateState>,
     pub selected: RwSignal<BTreeSet<DownloadId>>,
     pub anchor: RwSignal<Option<DownloadId>>,
     pub filter: RwSignal<Filter>,
@@ -119,6 +141,7 @@ impl Store {
             queues: RwSignal::new(Vec::new()),
             settings: RwSignal::new(Settings::default()),
             info: RwSignal::new(None),
+            update: RwSignal::new(UpdateState::Idle),
             selected: RwSignal::new(BTreeSet::new()),
             anchor: RwSignal::new(None),
             filter: RwSignal::new(Filter::All),
@@ -142,6 +165,48 @@ impl Store {
         spawn_local(async move {
             if let Ok(info) = call0::<AppInfo>("app_info").await {
                 self.info.set(Some(info));
+            }
+        });
+        // An update the launch check found before the page loaded.
+        spawn_local(async move {
+            if let Ok(Some(u)) = call0::<Option<UpdateInfo>>("pending_update").await {
+                self.update_available(u);
+            }
+        });
+    }
+
+    pub fn update_available(self, info: UpdateInfo) {
+        let busy = self.update.with_untracked(|u| {
+            matches!(u, UpdateState::Downloading(..) | UpdateState::Installing)
+        });
+        if !busy {
+            self.update.set(UpdateState::Available(info));
+        }
+    }
+
+    pub fn check_update(self) {
+        self.update.set(UpdateState::Checking);
+        spawn_local(async move {
+            self.update.set(match call0::<Option<UpdateInfo>>("check_update").await {
+                Ok(Some(u)) => UpdateState::Available(u),
+                Ok(None) => UpdateState::UpToDate,
+                Err(e) => UpdateState::Failed(e),
+            });
+        });
+    }
+
+    /// Download and install the available update; the app then restarts.
+    pub fn install_update(self) {
+        let UpdateState::Available(info) = self.update.get_untracked() else {
+            return;
+        };
+        self.update.set(UpdateState::Downloading(info.clone(), 0, None));
+        spawn_local(async move {
+            match call0::<bool>("install_update").await {
+                Ok(true) => self.update.set(UpdateState::Installing),
+                // Cancelled because downloads are running.
+                Ok(false) => self.update.set(UpdateState::Available(info)),
+                Err(e) => self.update.set(UpdateState::Failed(e)),
             }
         });
     }

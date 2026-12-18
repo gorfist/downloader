@@ -358,3 +358,24 @@ pub async fn media_tools(state: State<'_, AppState>) -> R<engine::MediaTools> {
 pub async fn media_install_ytdlp(state: State<'_, AppState>) -> R<String> {
     state.engine.install_ytdlp().await.map_err(err)
 }
+
+// -- updates ----------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn check_update(app: AppHandle) -> R<Option<crate::updater::UpdateInfo>> {
+    crate::updater::check(&app).await
+}
+
+/// The update found by the last check (e.g. the one at launch), if any.
+#[tauri::command(rename_all = "snake_case")]
+pub fn pending_update(
+    pending: State<'_, crate::updater::Pending>,
+) -> R<Option<crate::updater::UpdateInfo>> {
+    Ok(pending.info())
+}
+
+/// `false` when the user cancelled; on `true` the app is restarting.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn install_update(app: AppHandle) -> R<bool> {
+    crate::updater::install(&app).await
+}

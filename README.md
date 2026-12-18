@@ -104,25 +104,62 @@ rustup target add x86_64-apple-darwin && cargo tauri build --target universal-ap
 Windows installers can't be built reliably on a Mac: use a release (below)
 or run `cargo tauri build` on a Windows machine.
 
-## Releases
+## Releases and updates
 
-Pushing a version tag builds the installers on GitHub and attaches them to a
-draft release ([.github/workflows/release.yml](.github/workflows/release.yml)):
+Pushing a version tag builds the installers and the signed update files on
+GitHub and publishes them as a release of this repository
+([.github/workflows/release.yml](.github/workflows/release.yml)). The app
+checks the latest release's `latest.json` for updates (on launch, unless
+turned off, and from Settings → Advanced).
 
-1. Bump `version` in `app/tauri.conf.json` (and `Cargo.toml`) if needed.
+1. Bump `version` in `app/tauri.conf.json` and `Cargo.toml`. The workflow
+   stops if the tag doesn't match both.
 2. Tag and push:
 
    ```bash
-   git tag v0.1.0 && git push origin v0.1.0
+   git tag v0.2.0 && git push origin v0.2.0
    ```
 
-3. When the run finishes (about 20–30 minutes), open the repository's
-   **Releases** page, check the draft, and click **Publish release**.
+3. The run takes about 20–30 minutes. At the end the release appears on the
+   **Releases** page and installed apps are offered the update. Tags with a
+   suffix (`v0.2.0-rc.1`) become pre-releases, which apps never install: use
+   one to try a build first.
 
-The draft gets a universal macOS `.dmg` (Apple Silicon + Intel), a Windows
-`-setup.exe` and a Windows `.msi`. Everyday pushes only run the tests
-([.github/workflows/build.yml](.github/workflows/build.yml)), because macOS
-build minutes cost 10× on private repositories.
+The release gets a universal macOS `.dmg` (Apple Silicon + Intel), a Windows
+`-setup.exe` and `.msi`, the update archives with their `.sig` signatures, and
+`latest.json`. Everyday pushes only run the tests
+([.github/workflows/build.yml](.github/workflows/build.yml)); the installers
+take a while to build.
+
+### One-time setup
+
+Updates are signed with a Tauri updater key (separate from Apple and Microsoft
+code signing; the installers stay unsigned). Its public half is
+`plugins.updater.pubkey` in `app/tauri.conf.json`; the private half and its
+password are repository secrets and never go in the repo. Keep a backup of
+both: if they're lost, installed copies can't be updated anymore.
+
+1. Create the key (it asks for a password):
+
+   ```bash
+   mkdir -p ~/.tauri && cargo tauri signer generate -w ~/.tauri/downloader.key
+   ```
+
+   Put the contents of `~/.tauri/downloader.key.pub` in `plugins.updater.pubkey`.
+2. Store the private key and its password as secrets of this repository:
+
+   ```bash
+   gh secret set TAURI_SIGNING_PRIVATE_KEY -R gorfist/downloader < ~/.tauri/downloader.key
+   ```
+
+   ```bash
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R gorfist/downloader
+   ```
+
+Local `cargo tauri build` doesn't make update files, so it needs no key. In
+debug builds, `DOWNLOADER_UPDATE_URL=https://…/latest.json` points the update
+check somewhere else, and `cargo tauri dev --config '{"version":"0.1.0"}'`
+pretends to be an older version.
 
 ## Command-line tool
 

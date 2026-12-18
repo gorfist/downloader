@@ -1,8 +1,8 @@
 name: test
 
 # Engine, CLI, test server and shared types on every push and pull request.
-# Linux and Windows runners only: macOS minutes cost 10x on private repos,
-# and the installers are built by release.yml when a version tag is pushed.
+# Linux and Windows runners only; the installers (macOS included) are built
+# by release.yml when a version tag is pushed.
 
 on:
   push:
