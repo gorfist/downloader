@@ -413,8 +413,8 @@ fn advanced(st: Store, d: Draft) -> impl IntoView {
     view! {
         <div class="form-grid">
             <label>"Version"</label><span>{move || info().map(|i| i.version).unwrap_or_default()}</span>
-            <label>"Updates"</label>
-            <div class="stack">
+            <label class="top">"Updates"</label>
+            <div class="stack tight">
                 <div class="inline">
                     <button class="btn small" disabled=busy on:click=move |_| st.check_update()>"Check for updates"</button>
                     <Show when=available>
