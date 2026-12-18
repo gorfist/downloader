@@ -83,9 +83,6 @@ impl RequestCtx {
         }
     }
 
-    pub fn has_credentials(&self) -> bool {
-        self.creds.is_some()
-    }
 
     pub fn apply(&self, mut rb: RequestBuilder, url: &Url) -> RequestBuilder {
         rb = rb.headers(self.headers.clone());

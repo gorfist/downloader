@@ -3,5 +3,37 @@ name = "ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Downloader UI: Leptos (client-side rendered) compiled to WebAssembly."
 
 [dependencies]
+shared = { workspace = true }
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-wasm-bindgen = "0.6"
+console_error_panic_hook = "0.1"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+    "DataTransfer",
+    "Document",
+    "DomRect",
+    "DragEvent",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "Location",
+    "MouseEvent",
+    "Window",
+    "console",
+]

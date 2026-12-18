@@ -453,3 +453,25 @@ async fn remove_deletes_part_file_and_per_download_limit() {
     assert!(!part_of(&s).exists());
     assert!(e.get(id).is_err());
 }
+
+/// The desktop shell calls the API from threads outside the tokio runtime
+/// (Tauri's sync commands run on the main thread). That must not panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn api_works_from_threads_outside_the_runtime() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path()).await;
+    let url = server.url("/f/thread.bin?size=2000000");
+    let e2 = e.clone();
+    let id = std::thread::spawn(move || {
+        let mut r = AddRequest::now(url);
+        r.start = StartMode::Paused;
+        let id = e2.add(r).unwrap();
+        e2.start(id).unwrap();
+        id
+    })
+    .join()
+    .expect("no panic outside the runtime");
+    let s = wait_done(&e, id, Duration::from_secs(10)).await;
+    assert_eq!(sha256_file(&path_of(&s)), server.state.sha256("thread.bin", 2_000_000));
+}

@@ -35,6 +35,7 @@ impl RateLimiter {
         }
     }
 
+    #[allow(dead_code)]
     pub fn rate(&self) -> Option<u64> {
         match self.rate.load(Ordering::Relaxed) {
             0 => None,
@@ -76,10 +77,6 @@ impl RateLimiter {
         }
     }
 
-    /// Largest read that keeps the rate smooth.
-    pub fn suggested_chunk(&self) -> Option<usize> {
-        self.rate().map(|_| 16 * 1024)
-    }
 }
 
 /// A counting gate with a limit that can change at run time (ENG-14, ENG-15).
@@ -113,6 +110,7 @@ impl Gate {
         self.limit.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
     pub fn active(&self) -> usize {
         self.active.load(Ordering::SeqCst)
     }

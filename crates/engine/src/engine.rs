@@ -48,6 +48,9 @@ impl EngineConfig {
     }
 }
 
+/// Hosts that get at most 4 connections (MED-7).
+const MEDIA_CDNS: &[&str] = &["googlevideo.com", "vimeocdn.com", "akamaized.net"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopReason {
     None,
@@ -93,6 +96,10 @@ pub(crate) struct Inner {
     pub queue_kick: tokio::sync::Notify,
     pub queue_runs: Mutex<HashMap<QueueId, usize>>,
     pub shutting_down: AtomicBool,
+    /// The runtime the engine was opened in. Tasks are spawned on it, so the
+    /// API can be called from any thread (Tauri runs sync commands on the
+    /// main thread, outside the runtime).
+    rt: tokio::runtime::Handle,
 }
 
 impl Inner {
@@ -120,10 +127,14 @@ impl Inner {
 
     pub fn host_gate(&self, host: &str) -> Arc<HostGate> {
         let settings = self.settings();
-        let limit = settings
+        let mut limit = settings
             .site_rule(host)
             .and_then(|r| r.max_connections)
             .unwrap_or(settings.per_host_connections) as usize;
+        // MED-7: video CDNs block aggressive clients quickly.
+        if MEDIA_CDNS.iter().any(|c| host == *c || host.ends_with(&format!(".{c}"))) {
+            limit = limit.min(4);
+        }
         self.hosts
             .lock()
             .unwrap()
@@ -255,7 +266,7 @@ impl Inner {
         });
         let cancel = CancellationToken::new();
         let reason = Arc::new(Mutex::new(StopReason::None));
-        let task = tokio::spawn(download::run(
+        let task = self.rt.spawn(download::run(
             self.clone(),
             id,
             cancel.clone(),
@@ -374,6 +385,7 @@ impl Engine {
             queue_kick: tokio::sync::Notify::new(),
             queue_runs: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
+            rt: tokio::runtime::Handle::current(),
         });
 
         // Recover downloads that were running when the app stopped (§4.4).
@@ -394,7 +406,7 @@ impl Engine {
                 inner.store.set_state(r.id, DownloadState::Paused, None)?;
             }
         }
-        tokio::spawn(queue::queue_loop(inner.clone()));
+        inner.rt.spawn(queue::queue_loop(inner.clone()));
         Ok(Engine { inner })
     }
 

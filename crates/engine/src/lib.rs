@@ -22,4 +22,5 @@ pub use engine::{Engine, EngineConfig};
 pub use error::{EngineError, Result};
 pub use secrets::{MemorySecrets, SecretStore, is_secret_header};
 pub use shared;
+pub use media::MediaTools;
 pub use transfer::Tuning;
