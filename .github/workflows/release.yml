@@ -46,12 +46,10 @@ jobs:
       - name: Secrets are set
         env:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
           HAS_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
         run: |
           ok=true
           [ "$HAS_KEY" = true ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY is missing."; ok=false; }
-          [ "$HAS_PASSWORD" = true ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD is missing."; ok=false; }
           [ "$HAS_TOKEN" = true ] || { echo "::error::Secret RELEASES_TOKEN is missing."; ok=false; }
           $ok
 
@@ -138,8 +136,11 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends minisign > /dev/null
           jq -r .plugins.updater.pubkey app/tauri.conf.json | base64 -d > "$RUNNER_TEMP/updater.pub"
           for sig in dist/*.sig; do
-            base64 -d "$sig" > "$RUNNER_TEMP/file.minisig"
-            minisign -V -q -p "$RUNNER_TEMP/updater.pub" -x "$RUNNER_TEMP/file.minisig" -m "${sig%.sig}"
+            base64 -d < "$sig" > "$RUNNER_TEMP/file.minisig"
+            if ! minisign -V -q -p "$RUNNER_TEMP/updater.pub" -x "$RUNNER_TEMP/file.minisig" -m "${sig%.sig}"; then
+              echo "::error::${sig%.sig} isn't signed by the key in app/tauri.conf.json. Check the TAURI_SIGNING_PRIVATE_KEY secret."
+              exit 1
+            fi
             echo "signature ok: ${sig%.sig}"
           done
       - name: Write latest.json
