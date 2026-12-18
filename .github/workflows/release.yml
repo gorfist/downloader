@@ -1,13 +1,13 @@
 name: release
 
-# Push a version tag to build the installers and the signed update files, and
-# attach them to a draft release of this repository, where the app looks for
-# updates (its latest.json):
+# Push a version tag to build the installers and the signed update files and
+# publish them as a release of this repository, where the app looks for
+# updates (the latest release's latest.json):
 #   git tag v0.2.0 && git push origin v0.2.0
 # The tag must match "version" in app/tauri.conf.json and Cargo.toml.
-# Then review the draft on the Releases page and click "Publish release".
-# Installed apps see the update only once it is published; drafts and
-# pre-releases (tags with a suffix, e.g. v0.2.0-rc.1) stay invisible to them.
+# Installed apps are offered the update as soon as the release is published.
+# Tags with a suffix (e.g. v0.2.0-rc.1) become pre-releases, which apps never
+# install: use one to try a build first.
 #
 # Repository secrets (Settings > Secrets and variables > Actions):
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
@@ -97,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Draft release
+    name: Publish release
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -161,7 +161,10 @@ jobs:
               "windows-x86_64": $nsis, "windows-x86_64-nsis": $nsis, "windows-x86_64-msi": $msi
             }}' > latest.json
           cat latest.json
+      # Upload as a draft, then publish once every file is attached, so apps
+      # never see a latest.json whose files aren't there yet.
       - uses: softprops/action-gh-release@v2
+        id: release
         with:
           tag_name: ${{ github.ref_name }}
           draft: true
@@ -183,3 +186,9 @@ jobs:
             ## Update
 
             Downloader checks for updates when it starts, or use **Settings → Advanced → Check for updates**. Version 0.1.0 can't update itself: install a newer release by hand once. The `.app.tar.gz`, `.sig` and `latest.json` files are for the updater.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false --jq '"Published " + .html_url'

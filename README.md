@@ -107,10 +107,10 @@ or run `cargo tauri build` on a Windows machine.
 ## Releases and updates
 
 Pushing a version tag builds the installers and the signed update files on
-GitHub and attaches them to a draft release of this repository
+GitHub and publishes them as a release of this repository
 ([.github/workflows/release.yml](.github/workflows/release.yml)). The app
-checks the latest published release's `latest.json` for updates (on launch,
-unless turned off, and from Settings → Advanced).
+checks the latest release's `latest.json` for updates (on launch, unless
+turned off, and from Settings → Advanced).
 
 1. Bump `version` in `app/tauri.conf.json` and `Cargo.toml`. The workflow
    stops if the tag doesn't match both.
@@ -120,12 +120,12 @@ unless turned off, and from Settings → Advanced).
    git tag v0.2.0 && git push origin v0.2.0
    ```
 
-3. When the run finishes (about 20–30 minutes), open the repository's
-   **Releases** page, check the draft, and click **Publish release**.
-   Installed apps see the update only once it is published. Tags with a
-   suffix (`v0.2.0-rc.1`) become pre-releases, which apps never install.
+3. The run takes about 20–30 minutes. At the end the release appears on the
+   **Releases** page and installed apps are offered the update. Tags with a
+   suffix (`v0.2.0-rc.1`) become pre-releases, which apps never install: use
+   one to try a build first.
 
-The draft gets a universal macOS `.dmg` (Apple Silicon + Intel), a Windows
+The release gets a universal macOS `.dmg` (Apple Silicon + Intel), a Windows
 `-setup.exe` and `.msi`, the update archives with their `.sig` signatures, and
 `latest.json`. Everyday pushes only run the tests
 ([.github/workflows/build.yml](.github/workflows/build.yml)); the installers
