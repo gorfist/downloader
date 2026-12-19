@@ -425,6 +425,9 @@ pub struct Settings {
     /// `None`: the OS Downloads folder.
     pub download_dir: Option<String>,
     pub connections_per_download: u32,
+    /// Downloads started outside a queue ("Start now", Resume) that may run at
+    /// once; the rest wait as `Queued`. Queues have their own limit.
+    pub max_concurrent_downloads: u32,
     pub per_host_connections: u32,
     pub global_connections: u32,
     /// Smallest piece the initial split creates.
@@ -542,6 +545,7 @@ impl Default for Settings {
         Self {
             download_dir: None,
             connections_per_download: 8,
+            max_concurrent_downloads: 4,
             per_host_connections: 16,
             global_connections: 64,
             min_segment_bytes: 1024 * 1024,

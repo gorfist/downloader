@@ -135,9 +135,38 @@ pub fn DownloadList() -> impl IntoView {
         }
     };
 
+    // Header checkbox: checked when every visible row is selected,
+    // half-checked when some are.
+    let sel_state = move || {
+        let ids: Vec<DownloadId> = rows.with(|r| r.iter().map(|d| d.id).collect());
+        let n = st.selected.with(|s| ids.iter().filter(|id| s.contains(id)).count());
+        (n > 0 && n == ids.len(), n > 0 && n < ids.len())
+    };
+    let toggle_all = move || {
+        let ids: Vec<DownloadId> = rows.with_untracked(|r| r.iter().map(|d| d.id).collect());
+        let (all, _) = sel_state();
+        st.selected.update(|s| {
+            for id in &ids {
+                if all {
+                    s.remove(id);
+                } else {
+                    s.insert(*id);
+                }
+            }
+        });
+    };
+
     view! {
         <section class="list">
+            <SelectionBar visible=rows />
             <div class="list-head">
+                <div class="hcell c-check" on:click=move |_| toggle_all()>
+                    <input type="checkbox" title="Select all"
+                        prop:checked=move || sel_state().0
+                        prop:indeterminate=move || sel_state().1
+                        on:click=move |e| e.stop_propagation()
+                        on:change=move |_| toggle_all() />
+                </div>
                 {header("Name", SortKey::Name, "c-name")}
                 {header("Size", SortKey::Size, "c-size")}
                 {header("Progress", SortKey::Progress, "c-progress")}
@@ -219,6 +248,19 @@ fn row(
                 st.menu.set(Some((e.client_x(), e.client_y())));
             }
         >
+            <div class="cell c-check"
+                on:click=move |e| e.stop_propagation()
+                on:dblclick=move |e| e.stop_propagation()>
+                <input type="checkbox" prop:checked=selected
+                    on:change=move |_| {
+                        st.selected.update(|s| {
+                            if !s.remove(&id) {
+                                s.insert(id);
+                            }
+                        });
+                        st.anchor.set(Some(id));
+                    } />
+            </div>
             <div class="cell c-name">
                 <span class="ext">{ext}</span>
                 <span class="name" title=display_name.clone()>{display_name.clone()}</span>
@@ -253,6 +295,72 @@ fn row(
             <div class=format!("cell c-status {}", status_class(state))>{move || status_text(&d3, &lv.get())}</div>
             <div class="cell c-added">{date_label(d4.created_at)}</div>
         </div>
+    }
+}
+
+/// Shown above the list while something is selected: what's selected and
+/// what can be done with it.
+#[component]
+fn SelectionBar(visible: Memo<Vec<DownloadSummary>>) -> impl IntoView {
+    let st = expect_context::<Store>();
+    let count = move || st.selected.with(|s| s.len());
+    let any = move || count() > 0;
+    let selected_states = move || {
+        let ids = st.selected.get();
+        st.downloads.with(|v| {
+            v.iter()
+                .filter(|d| ids.contains(&d.id))
+                .map(|d| d.state)
+                .collect::<Vec<_>>()
+        })
+    };
+    let can_start = move || {
+        selected_states()
+            .iter()
+            .any(|s| matches!(s, DownloadState::Paused | DownloadState::Failed | DownloadState::Queued))
+    };
+    let can_pause = move || {
+        selected_states()
+            .iter()
+            .any(|s| s.is_active() || *s == DownloadState::Queued)
+    };
+    let visible_count = move || visible.with(|v| v.len());
+    let all_visible_selected = move || {
+        st.selected
+            .with(|s| visible.with(|v| v.iter().all(|d| s.contains(&d.id))))
+    };
+
+    view! {
+        <Show when=any>
+            <div class="selbar">
+                <span class="selbar-count">{move || match count() {
+                    1 => "1 selected".to_string(),
+                    n => format!("{n} selected"),
+                }}</span>
+                <button class="btn small" disabled=move || !can_start()
+                    on:click=move |_| st.start(st.selected_ids())>
+                    {crate::util::icon("play")} <span>"Start"</span>
+                </button>
+                <button class="btn small" disabled=move || !can_pause()
+                    on:click=move |_| st.pause(st.selected_ids())>
+                    {crate::util::icon("pause")} <span>"Pause"</span>
+                </button>
+                <button class="btn small danger"
+                    on:click=move |_| st.dialog.set(Dialog::Delete(st.selected_ids()))>
+                    {crate::util::icon("trash")} <span>"Remove"</span>
+                </button>
+                <div class="tb-spacer"></div>
+                <Show when=move || !all_visible_selected()>
+                    <button class="btn small ghost" on:click=move |_| {
+                        let ids: Vec<DownloadId> = visible.with_untracked(|v| v.iter().map(|d| d.id).collect());
+                        st.selected.update(|s| s.extend(ids));
+                    }>{move || format!("Select all {}", visible_count())}</button>
+                </Show>
+                <button class="btn small ghost" on:click=move |_| st.selected.set(Default::default())>
+                    "Clear selection"
+                </button>
+            </div>
+        </Show>
     }
 }
 

@@ -17,7 +17,7 @@ use shared::{
     StartMode,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -78,6 +78,15 @@ pub(crate) struct Active {
     reason: Arc<Mutex<StopReason>>,
     pub live: Arc<Live>,
     task: Option<JoinHandle<()>>,
+    /// Started by the "start now" pool (counts against `max_concurrent_downloads`).
+    pooled: bool,
+}
+
+/// How to wait for a task that was told to stop.
+enum Stopping {
+    Task(JoinHandle<()>),
+    /// Someone else holds the handle; poll until it's gone.
+    Poll(DownloadId),
 }
 
 pub(crate) struct Inner {
@@ -95,6 +104,9 @@ pub(crate) struct Inner {
     pub data_dir: PathBuf,
     pub queue_kick: tokio::sync::Notify,
     pub queue_runs: Mutex<HashMap<QueueId, usize>>,
+    /// Queue members the user started by hand: the pool runs them even
+    /// though they belong to a queue.
+    pub start_now: Mutex<HashSet<DownloadId>>,
     pub shutting_down: AtomicBool,
     /// The runtime the engine was opened in. Tasks are spawned on it, so the
     /// API can be called from any thread (Tauri runs sync commands on the
@@ -245,15 +257,23 @@ impl Inner {
         self.active.lock().unwrap().keys().copied().collect()
     }
 
-    pub fn start_task(self: &Arc<Self>, id: DownloadId) {
+    /// Start a task for `id` if its row is still `Queued`. The state check
+    /// happens under the `active` lock, which pause and remove also hold, so
+    /// a download paused or removed a moment ago is never started.
+    pub fn try_start(self: &Arc<Self>, id: DownloadId, pooled: bool) -> bool {
         if self.shutting_down.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         let mut active = self.active.lock().unwrap();
         if active.contains_key(&id) {
-            return;
+            return false;
         }
-        let speed_limit = self.store.get_download(id).ok().and_then(|r| r.speed_limit);
+        let Ok(row) = self.store.get_download(id) else {
+            return false;
+        };
+        if row.state != DownloadState::Queued {
+            return false;
+        }
         let live = Arc::new(Live {
             state: Mutex::new(DownloadState::Probing),
             received: Arc::new(AtomicU64::new(0)),
@@ -261,7 +281,7 @@ impl Inner {
             speed: AtomicU64::new(0),
             conns: Arc::new(AtomicU32::new(0)),
             segs: Mutex::new(None),
-            limiter: Arc::new(RateLimiter::new(speed_limit)),
+            limiter: Arc::new(RateLimiter::new(row.speed_limit)),
             host: Mutex::new(None),
         });
         let cancel = CancellationToken::new();
@@ -280,31 +300,121 @@ impl Inner {
                 reason,
                 live,
                 task: Some(task),
+                pooled,
             },
         );
+        true
+    }
+
+    /// Running tasks started by the "start now" pool.
+    pub fn pooled_count(&self) -> usize {
+        self.active.lock().unwrap().values().filter(|a| a.pooled).count()
+    }
+
+    /// Ask for downloads to start: they become `Queued` and the scheduler
+    /// starts them as slots free up. Completed and running ones are skipped.
+    pub fn request_start(&self, ids: &[DownloadId]) -> Result<()> {
+        let mut changed = Vec::new();
+        {
+            let active = self.active.lock().unwrap();
+            let mut start_now = self.start_now.lock().unwrap();
+            for &id in ids {
+                if active.contains_key(&id) {
+                    continue;
+                }
+                let Ok(row) = self.store.get_download(id) else {
+                    continue; // removed meanwhile
+                };
+                if row.state == DownloadState::Completed {
+                    continue;
+                }
+                if row.queue_id.is_some() {
+                    start_now.insert(id);
+                }
+                if row.state != DownloadState::Queued || row.error.is_some() {
+                    self.store.set_state(id, DownloadState::Queued, None)?;
+                    changed.push(id);
+                }
+            }
+        }
+        for id in changed {
+            self.emit_updated(id);
+        }
+        self.queue_kick.notify_one();
+        Ok(())
+    }
+
+    /// Tell a running task to stop. Call with the `active` lock held.
+    fn cancel_locked(a: &mut Active, id: DownloadId, why: StopReason) -> Stopping {
+        *a.reason.lock().unwrap() = why;
+        a.cancel.cancel();
+        match a.task.take() {
+            Some(h) => Stopping::Task(h),
+            None => Stopping::Poll(id),
+        }
+    }
+
+    /// Wait for stopping tasks. They were all cancelled first, so this takes
+    /// as long as the slowest one, not the sum.
+    async fn wait_stopped(&self, list: Vec<Stopping>) {
+        for s in list {
+            match s {
+                Stopping::Task(h) => {
+                    let _ = h.await;
+                }
+                Stopping::Poll(id) => {
+                    while self.is_active(id) {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            }
+        }
     }
 
     /// Stop a running task and wait for it to save its state.
     pub async fn stop_task(&self, id: DownloadId, why: StopReason) {
-        let handle = {
+        self.stop_tasks(&[id], why).await;
+    }
+
+    /// Stop several running tasks at once and wait for all of them.
+    pub async fn stop_tasks(&self, ids: &[DownloadId], why: StopReason) {
+        let list: Vec<Stopping> = {
             let mut active = self.active.lock().unwrap();
-            match active.get_mut(&id) {
-                Some(a) => {
-                    *a.reason.lock().unwrap() = why;
-                    a.cancel.cancel();
-                    a.task.take()
-                }
-                None => None,
-            }
+            ids.iter()
+                .filter_map(|&id| active.get_mut(&id).map(|a| Self::cancel_locked(a, id, why)))
+                .collect()
         };
-        if let Some(h) = handle {
-            let _ = h.await;
-        } else {
-            // Someone else is already stopping it; wait until it's gone.
-            while self.is_active(id) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        self.wait_stopped(list).await;
+    }
+
+    /// Pause downloads: running ones stop, waiting ones become `Paused`.
+    /// With `keep_queues`, queue members go back to `Queued` instead, as when
+    /// a queue is stopped, so the queue picks them up again in order.
+    pub async fn pause_ids(&self, ids: &[DownloadId], keep_queues: bool) {
+        let mut stopping = Vec::new();
+        let mut changed = Vec::new();
+        {
+            let mut active = self.active.lock().unwrap();
+            let mut start_now = self.start_now.lock().unwrap();
+            for &id in ids {
+                start_now.remove(&id);
+                let Ok(row) = self.store.get_download(id) else {
+                    continue;
+                };
+                let requeue = keep_queues && row.queue_id.is_some();
+                if let Some(a) = active.get_mut(&id) {
+                    let why = if requeue { StopReason::Requeue } else { StopReason::Pause };
+                    stopping.push(Self::cancel_locked(a, id, why));
+                } else if row.state == DownloadState::Queued && !requeue {
+                    let _ = self.store.set_state(id, DownloadState::Paused, None);
+                    changed.push(id);
+                }
             }
         }
+        for id in changed {
+            self.emit_updated(id);
+        }
+        self.wait_stopped(stopping).await;
     }
 
     fn snapshot(&self, id: DownloadId, a: &Active) -> ProgressSnapshot {
@@ -384,6 +494,7 @@ impl Engine {
             data_dir: config.data_dir,
             queue_kick: tokio::sync::Notify::new(),
             queue_runs: Mutex::new(HashMap::new()),
+            start_now: Mutex::new(HashSet::new()),
             shutting_down: AtomicBool::new(false),
             rt: tokio::runtime::Handle::current(),
         });
@@ -397,14 +508,21 @@ impl Engine {
                 }
             }
         }
-        for r in rows.iter().filter(|r| r.state.is_active()) {
-            if r.queue_id.is_some() {
-                inner.store.set_state(r.id, DownloadState::Queued, None)?;
-            } else if settings.resume_on_launch {
-                inner.start_task(r.id);
-            } else {
-                inner.store.set_state(r.id, DownloadState::Paused, None)?;
+        // Downloads outside queues that were running or waiting to start go
+        // back to Queued (the scheduler starts them, a few at a time) or to
+        // Paused.
+        for r in &rows {
+            let running = r.state.is_active();
+            let waiting = r.state == DownloadState::Queued && r.queue_id.is_none();
+            if !(running || waiting) {
+                continue;
             }
+            let state = if r.queue_id.is_some() || settings.resume_on_launch {
+                DownloadState::Queued
+            } else {
+                DownloadState::Paused
+            };
+            inner.store.set_state(r.id, state, None)?;
         }
         inner.rt.spawn(queue::queue_loop(inner.clone()));
         Ok(Engine { inner })
@@ -677,10 +795,9 @@ impl Engine {
         }
         let summary = self.inner.store.get_download(id)?.summary();
         self.inner.emit(EngineEvent::Added { download: summary });
-        match req.start {
-            StartMode::Now => self.inner.start_task(id),
-            _ => self.inner.queue_kick.notify_one(),
-        }
+        // "Now" downloads are Queued without a queue: the scheduler starts
+        // them as soon as a slot is free.
+        self.inner.queue_kick.notify_one();
         Ok(id)
     }
 
@@ -717,69 +834,145 @@ impl Engine {
             .map(|r| r.summary()))
     }
 
-    /// Start or resume now.
+    /// Start or resume. It runs as soon as a download slot is free
+    /// (`max_concurrent_downloads`); until then it shows as queued.
     pub fn start(&self, id: DownloadId) -> Result<()> {
         let row = self.inner.store.get_download(id)?;
         if row.state == DownloadState::Completed {
             return Err(invalid("This download is already complete."));
         }
-        if !self.inner.is_active(id) {
-            self.inner.start_task(id);
-        }
-        Ok(())
+        self.inner.request_start(&[id])
+    }
+
+    /// Start or resume several downloads; completed ones are skipped.
+    pub fn start_many(&self, ids: &[DownloadId]) -> Result<()> {
+        self.inner.request_start(ids)
     }
 
     pub async fn pause(&self, id: DownloadId) -> Result<()> {
-        if self.inner.is_active(id) {
-            self.inner.stop_task(id, StopReason::Pause).await;
-        } else {
-            let row = self.inner.store.get_download(id)?;
-            if row.state == DownloadState::Queued {
-                self.inner.store.set_state(id, DownloadState::Paused, None)?;
-                self.inner.emit_updated(id);
-            }
-        }
+        self.inner.store.get_download(id)?;
+        self.pause_many(&[id]).await;
         Ok(())
     }
 
+    /// Pause several downloads at once: all running ones are told to stop
+    /// first, then the call waits for them together.
+    pub async fn pause_many(&self, ids: &[DownloadId]) {
+        self.inner.pause_ids(ids, false).await;
+    }
+
+    /// Stop everything: running queues stop (their items stay queued, in
+    /// order), every other download is paused, including ones waiting to start.
     pub async fn pause_all(&self) {
-        for id in self.inner.active_ids() {
-            self.inner.stop_task(id, StopReason::Pause).await;
+        let mut stopped_queue = false;
+        for q in self.inner.store.list_queues().unwrap_or_default() {
+            if q.running {
+                let _ = self.inner.store.set_queue_running(q.id, false);
+                stopped_queue = true;
+            }
         }
+        if stopped_queue {
+            self.inner.emit(EngineEvent::QueuesChanged);
+        }
+        let ids: Vec<DownloadId> = self
+            .inner
+            .store
+            .list_downloads()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.state == DownloadState::Queued || self.inner.is_active(r.id))
+            .map(|r| r.id)
+            .chain(self.inner.active_ids())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        self.inner.pause_ids(&ids, true).await;
     }
 
     pub fn resume_all(&self) -> Result<()> {
-        for r in self.inner.store.list_downloads()? {
-            if matches!(r.state, DownloadState::Paused | DownloadState::Failed) && r.queue_id.is_none() {
-                self.inner.start_task(r.id);
-            }
-        }
-        Ok(())
+        let ids: Vec<DownloadId> = self
+            .inner
+            .store
+            .list_downloads()?
+            .into_iter()
+            .filter(|r| {
+                matches!(r.state, DownloadState::Paused | DownloadState::Failed)
+                    && r.queue_id.is_none()
+            })
+            .map(|r| r.id)
+            .collect();
+        self.inner.request_start(&ids)
     }
 
     /// Remove from the list; the `.part` file always goes, the finished file
     /// goes to the Trash when `delete_file` is set (FILE-8).
     pub async fn remove(&self, id: DownloadId, delete_file: bool) -> Result<()> {
-        if self.inner.is_active(id) {
-            self.inner.stop_task(id, StopReason::Remove).await;
-        }
-        let row = self.inner.store.get_download(id)?;
-        if !row.file_name.is_empty() {
-            let final_path = Path::new(&row.dest_dir).join(&row.file_name);
-            let _ = std::fs::remove_file(part_path(&final_path));
-            crate::media::remove_part_files(&row);
-            if delete_file && row.state == DownloadState::Completed && final_path.exists() {
-                if let Err(e) = trash::delete(&final_path) {
-                    tracing::warn!("move to trash failed: {e}");
-                    return Err(invalid(format!("Couldn't move the file to the Trash: {e}")));
+        self.inner.store.get_download(id)?;
+        self.remove_many(&[id], delete_file).await
+    }
+
+    /// Remove several downloads. Running ones are all stopped at once; the
+    /// list updates as soon as each is gone. Errors (a file that couldn't go
+    /// to the Trash) are collected and that download stays in the list.
+    pub async fn remove_many(&self, ids: &[DownloadId], delete_file: bool) -> Result<()> {
+        let mut rows = Vec::new();
+        let mut stopping = Vec::new();
+        {
+            let mut active = self.inner.active.lock().unwrap();
+            let mut start_now = self.inner.start_now.lock().unwrap();
+            for &id in ids {
+                start_now.remove(&id);
+                let Ok(row) = self.inner.store.get_download(id) else {
+                    continue;
+                };
+                if let Some(a) = active.get_mut(&id) {
+                    stopping.push(Inner::cancel_locked(a, id, StopReason::Remove));
+                } else if row.state == DownloadState::Queued {
+                    // Keep the scheduler from starting it while we clean up.
+                    let _ = self.inner.store.set_state(id, DownloadState::Paused, None);
                 }
+                rows.push(row);
             }
         }
-        self.inner.secrets.delete(&secrets::download_creds_key(id));
-        self.inner.secrets.delete(&secrets::download_headers_key(id));
-        self.inner.store.delete_download(id)?;
-        self.inner.emit(EngineEvent::Removed { id });
-        Ok(())
+        self.inner.wait_stopped(stopping).await;
+
+        let mut errors = Vec::new();
+        let mut removed = Vec::new();
+        for row in rows {
+            let id = row.id;
+            if !row.file_name.is_empty() {
+                let final_path = Path::new(&row.dest_dir).join(&row.file_name);
+                let _ = std::fs::remove_file(part_path(&final_path));
+                crate::media::remove_part_files(&row);
+                if delete_file && row.state == DownloadState::Completed && final_path.exists() {
+                    if let Err(e) = trash::delete(&final_path) {
+                        tracing::warn!("move to trash failed: {e}");
+                        errors.push(format!("Couldn't move {} to the Trash: {e}", row.file_name));
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = self.inner.store.delete_download(id) {
+                errors.push(e.to_string());
+                continue;
+            }
+            self.inner.emit(EngineEvent::Removed { id });
+            removed.push(id);
+        }
+        // Keychain calls can be slow; the list doesn't need to wait for them.
+        let secrets = self.inner.secrets.clone();
+        let cleanup = self.inner.rt.spawn_blocking(move || {
+            for id in removed {
+                secrets.delete(&secrets::download_creds_key(id));
+                secrets.delete(&secrets::download_headers_key(id));
+            }
+        });
+        drop(cleanup);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(errors.join("\n")))
+        }
     }
 
     /// Throw away progress and download again from the start.
@@ -795,9 +988,8 @@ impl Engine {
         }
         self.inner.store.reset_progress(id)?;
         crate::media::reset(&self.inner, &row);
-        self.inner.store.set_state(id, DownloadState::Queued, None)?;
-        self.inner.start_task(id);
-        Ok(())
+        self.inner.store.set_state(id, DownloadState::Paused, None)?;
+        self.inner.request_start(&[id])
     }
 
     /// Continue from existing progress with a new link to the same file (ENG-32).
@@ -836,9 +1028,8 @@ impl Engine {
             }
         }
         self.inner.store.set_url(id, new_url.trim())?;
-        self.inner.store.set_state(id, DownloadState::Queued, None)?;
-        self.inner.start_task(id);
-        Ok(())
+        self.inner.store.set_state(id, DownloadState::Paused, None)?;
+        self.inner.request_start(&[id])
     }
 
     pub fn set_speed_limit(&self, id: DownloadId, limit: Option<u64>) -> Result<()> {

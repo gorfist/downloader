@@ -350,7 +350,7 @@ impl Store {
         let any_active = ids
             .iter()
             .filter_map(|&id| self.get(id))
-            .any(|d| d.state.is_active());
+            .any(|d| d.state.is_active() || d.state == DownloadState::Queued);
         if any_active {
             self.pause(ids);
         } else {

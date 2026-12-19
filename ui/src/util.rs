@@ -117,6 +117,8 @@ pub fn status_text(d: &DownloadSummary, _l: &LiveView) -> String {
                 _ => "Failed".to_string(),
             })
             .unwrap_or_else(|| "Failed".into()),
+        // Started outside a queue, waiting for a free download slot.
+        DownloadState::Queued if d.queue_id.is_none() => "Waiting".to_string(),
         s => s.label().to_string(),
     }
 }

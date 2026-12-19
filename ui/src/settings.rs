@@ -148,6 +148,7 @@ fn downloads(st: Store, d: Draft) -> impl IntoView {
                 <option value="rename" selected=move || d.with(|s| s.collision == CollisionPolicy::AutoRename)>"Rename the new file: name (1).ext"</option>
                 <option value="overwrite" selected=move || d.with(|s| s.collision == CollisionPolicy::Overwrite)>"Overwrite the old file"</option>
             </select>
+            {num(d, "Downloads at the same time", 1, 32, |s| s.max_concurrent_downloads, |s, v| s.max_concurrent_downloads = v)}
             {num(d, "Connections per download", 1, 32, |s| s.connections_per_download, |s, v| s.connections_per_download = v)}
             {num(d, "Connections per server", 1, 64, |s| s.per_host_connections, |s, v| s.per_host_connections = v)}
             {num(d, "Connections in total", 1, 256, |s| s.global_connections, |s, v| s.global_connections = v)}
@@ -162,6 +163,7 @@ fn downloads(st: Store, d: Draft) -> impl IntoView {
         <div class="stack">
             {check(d, "Mark downloaded files as coming from the internet (Gatekeeper / SmartScreen check them)", |s| s.origin_markers, |s, v| s.origin_markers = v)}
         </div>
+        <p class="muted small">"Links you start beyond the limit wait as Queued and start on their own as others finish. Queues have their own limit."</p>
         <p class="muted small">"More connections help when a server limits each connection's speed. They can't make a download faster than your internet line, and too many can get you blocked."</p>
     }
 }

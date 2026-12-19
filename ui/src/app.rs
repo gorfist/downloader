@@ -236,6 +236,18 @@ fn Toolbar() -> impl IntoView {
                     on:click=move |_| st.dialog.set(Dialog::Delete(st.selected_ids()))>
                     {icon("trash")} <span>"Remove"</span>
                 </button>
+                <button class="btn ghost keep-label" title="Remove everything in this list"
+                    disabled=move || st.downloads.with(|v| v.is_empty())
+                    on:click=move |_| {
+                        let ids = crate::list::visible_ids(st);
+                        if ids.is_empty() {
+                            st.info("Nothing to remove in this list.");
+                        } else {
+                            st.dialog.set(Dialog::Delete(ids));
+                        }
+                    }>
+                    {icon("trash")} <span>"Remove all"</span>
+                </button>
             </div>
             <div class="tb-group">
                 <button class="btn ghost" on:click=move |_| st.dialog.set(Dialog::Queues(None))>

@@ -1,7 +1,10 @@
 //! Queue scheduler (Q-1..Q-4): starts queued items when their queue runs and
 //! has free slots, follows schedules, and reports when a queue finishes.
 
-use crate::engine::{Inner, StopReason};
+use crate::{
+    engine::{Inner, StopReason},
+    store::DownloadRow,
+};
 use chrono::{Datelike, Local, NaiveTime, Timelike};
 use shared::{DownloadState, EngineEvent, QueueId, Schedule};
 use std::{collections::HashMap, sync::Arc, sync::atomic::Ordering, time::Duration};
@@ -33,11 +36,12 @@ pub(crate) async fn requeue_running(inner: &Arc<Inner>, queue_id: QueueId) {
     let Ok(rows) = inner.store.list_downloads() else {
         return;
     };
-    for r in rows.into_iter().filter(|r| r.queue_id == Some(queue_id)) {
-        if inner.is_active(r.id) {
-            inner.stop_task(r.id, StopReason::Requeue).await;
-        }
-    }
+    let ids: Vec<_> = rows
+        .into_iter()
+        .filter(|r| r.queue_id == Some(queue_id) && inner.is_active(r.id))
+        .map(|r| r.id)
+        .collect();
+    inner.stop_tasks(&ids, StopReason::Requeue).await;
 }
 
 pub(crate) async fn queue_loop(inner: Arc<Inner>) {
@@ -104,9 +108,14 @@ async fn tick(inner: &Arc<Inner>, windows: &mut HashMap<QueueId, bool>) {
         waiting.sort_by_key(|r| (r.queue_pos, r.id));
 
         let slots = (q.max_concurrent.max(1) as usize).saturating_sub(active);
-        let starting = waiting.len().min(slots);
-        for r in waiting.iter().take(slots) {
-            inner.start_task(r.id);
+        let mut starting = 0;
+        for r in &waiting {
+            if starting == slots {
+                break;
+            }
+            if inner.try_start(r.id, false) {
+                starting += 1;
+            }
         }
         if starting > 0 {
             *inner.queue_runs.lock().unwrap().entry(q.id).or_insert(0) += starting;
@@ -116,13 +125,47 @@ async fn tick(inner: &Arc<Inner>, windows: &mut HashMap<QueueId, bool>) {
             let _ = inner.store.set_queue_running(q.id, false);
             let ran = inner.queue_runs.lock().unwrap().remove(&q.id).unwrap_or(0);
             inner.emit(EngineEvent::QueuesChanged);
-            if ran > 0 {
+            // Items the user paused mean the queue didn't really finish: stop
+            // quietly instead of running its action (which may shut down).
+            let paused = in_queue.iter().any(|r| r.state == DownloadState::Paused);
+            if ran > 0 && !paused {
                 inner.emit(EngineEvent::QueueFinished {
                     queue_id: q.id,
                     name: q.name.clone(),
                     action: q.on_complete,
                 });
             }
+        }
+    }
+
+    start_pooled(inner, &rows);
+}
+
+/// Start "start now" downloads (Queued, outside a queue, or queue members the
+/// user started by hand) while fewer than `max_concurrent_downloads` run.
+fn start_pooled(inner: &Arc<Inner>, rows: &[DownloadRow]) {
+    let limit = inner.settings().max_concurrent_downloads.max(1) as usize;
+    let mut slots = limit.saturating_sub(inner.pooled_count());
+    if slots == 0 {
+        return;
+    }
+    let start_now = inner.start_now.lock().unwrap().clone();
+    let mut waiting: Vec<&DownloadRow> = rows
+        .iter()
+        .filter(|r| {
+            r.state == DownloadState::Queued
+                && (r.queue_id.is_none() || start_now.contains(&r.id))
+                && !inner.is_active(r.id)
+        })
+        .collect();
+    waiting.sort_by_key(|r| r.id);
+    for r in waiting {
+        if slots == 0 {
+            break;
+        }
+        if inner.try_start(r.id, true) {
+            inner.start_now.lock().unwrap().remove(&r.id);
+            slots -= 1;
         }
     }
 }

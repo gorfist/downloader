@@ -29,8 +29,11 @@ pub fn ui_log(level: String, message: String) {
     }
 }
 
+// Commands that touch the database are async: Tauri runs sync commands on the
+// main thread, and with many downloads running the database can be busy.
+
 #[tauri::command(rename_all = "snake_case")]
-pub fn list_downloads(state: State<'_, AppState>) -> R<Vec<DownloadSummary>> {
+pub async fn list_downloads(state: State<'_, AppState>) -> R<Vec<DownloadSummary>> {
     state.engine.list().map_err(err)
 }
 
@@ -40,28 +43,23 @@ pub async fn probe(state: State<'_, AppState>, spec: RequestSpec) -> R<ProbeResu
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn add_download(state: State<'_, AppState>, request: AddRequest) -> R<DownloadId> {
+pub async fn add_download(state: State<'_, AppState>, request: AddRequest) -> R<DownloadId> {
     state.engine.add(request).map_err(err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn find_by_url(state: State<'_, AppState>, url: String) -> R<Option<DownloadSummary>> {
+pub async fn find_by_url(state: State<'_, AppState>, url: String) -> R<Option<DownloadSummary>> {
     state.engine.find_by_url(&url).map_err(err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn start(state: State<'_, AppState>, ids: Vec<DownloadId>) -> R<()> {
-    for id in ids {
-        state.engine.start(id).map_err(err)?;
-    }
-    Ok(())
+pub async fn start(state: State<'_, AppState>, ids: Vec<DownloadId>) -> R<()> {
+    state.engine.start_many(&ids).map_err(err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn pause(state: State<'_, AppState>, ids: Vec<DownloadId>) -> R<()> {
-    for id in ids {
-        state.engine.pause(id).await.map_err(err)?;
-    }
+    state.engine.pause_many(&ids).await;
     Ok(())
 }
 
@@ -72,16 +70,13 @@ pub async fn pause_all(state: State<'_, AppState>) -> R<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn resume_all(state: State<'_, AppState>) -> R<()> {
+pub async fn resume_all(state: State<'_, AppState>) -> R<()> {
     state.engine.resume_all().map_err(err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn remove(state: State<'_, AppState>, ids: Vec<DownloadId>, delete_file: bool) -> R<()> {
-    for id in ids {
-        state.engine.remove(id, delete_file).await.map_err(err)?;
-    }
-    Ok(())
+    state.engine.remove_many(&ids, delete_file).await.map_err(err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -201,7 +196,7 @@ pub async fn stop_queue(state: State<'_, AppState>, id: QueueId) -> R<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn move_to_queue(
+pub async fn move_to_queue(
     state: State<'_, AppState>,
     ids: Vec<DownloadId>,
     queue_id: Option<QueueId>,
@@ -210,7 +205,7 @@ pub fn move_to_queue(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn reorder_queue(state: State<'_, AppState>, ids: Vec<DownloadId>) -> R<()> {
+pub async fn reorder_queue(state: State<'_, AppState>, ids: Vec<DownloadId>) -> R<()> {
     state.engine.reorder_queue(&ids).map_err(err)
 }
 
